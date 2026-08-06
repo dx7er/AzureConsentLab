@@ -1,5 +1,5 @@
 # Private notes and copyrighted source material (never publish)
-docs/_private/
+_private/
 *.pdf
 
 # Secrets and local config

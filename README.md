@@ -2,11 +2,11 @@
 
 **A purple-team lab for the OAuth Illicit Consent Grant attack in Microsoft Entra ID (MITRE ATT&CK [T1528](https://attack.mitre.org/techniques/T1528/)).**
 
-End-to-end walkthrough of the attack against an isolated Altered Security CARTP tenant, paired with Microsoft Sentinel detections, a hardening playbook that demonstrates the same attack failing against the hardened baseline, an audit CLI for enumerating risky consents in any tenant, and a compliance mapping to MCBS, CIS Azure Foundations Benchmark, NIST 800-53 and ISO 27001.
+End-to-end walkthrough of the attack against an isolated Altered Security CARTP tenant, paired with Microsoft Sentinel detections and a set of prevention controls mapped to the Microsoft Cloud Security Benchmark and CIS Microsoft Azure Foundations Benchmark v2.1.
 
-Built as a portfolio piece for cloud security engineering and GRC roles. Author: [Syed Muhammad Saqlain (dx73r)](#author).
+Built as a portfolio piece for cloud security engineering and GRC roles. Author: Syed Muhammad Saqlain (dx73r).
 
-**Start here:** [`docs/writeup.md`](docs/writeup.md). The rest of the repository is the executable evidence that backs it up, added phase by phase.
+**Start here:** [`writeup.md`](writeup.md). The rest of the repository is the executable evidence that backs it up, added phase by phase.
 
 > **Ethics.** Everything documented here was performed inside an isolated Altered Security training tenant. Running the same techniques against a tenant you do not own is unauthorised access under the UK Computer Misuse Act 1990 and equivalent legislation elsewhere. See [SECURITY.md](SECURITY.md).
 
@@ -28,23 +28,23 @@ Microsoft's own January 2024 breach ([Midnight Blizzard](https://www.microsoft.c
 4. Entra ID redirects the victim's browser to the attacker's redirect URI with an authorisation code.
 5. Attacker exchanges the code for an access token and a refresh token, then calls Microsoft Graph as the victim for up to 90 days without ever seeing the password or triggering MFA.
 
-Full walkthrough in [`docs/writeup.md`](docs/writeup.md).
+Full walkthrough in [`writeup.md`](writeup.md).
 
 ---
 
-## Roadmap
+## What's included
 
-The repository ships in phases so each artifact stands on its own. Folders are created when the artifacts inside them are ready, not before.
+- **Attack writeup** (`writeup.md`) covering the full CARTP lab reproduction with annotated screenshots.
+- **Microsoft Sentinel detections** in `detections/`: five analytics rules and four hunting queries in KQL, ready to paste into the Analytics or Hunting blade.
+- **Prevention and hardening controls** in `writeup.md` §11, each mapped to a Microsoft Cloud Security Benchmark control and to CIS Microsoft Azure Foundations Benchmark v2.1 where relevant.
 
-| Phase | Deliverable | Status |
-|---|---|---|
-| A | Writeup, README, ethics scope | **Shipped (v0.1)** |
-| B | Microsoft Sentinel analytics rules and hunting queries (YAML + KQL) | Planned |
-| C | Hardening playbook with Bicep and before/after demonstration | Planned |
-| D | `azureconsentlab` audit CLI (Python + Microsoft Graph) | Planned |
-| E | Compliance mapping (MCBS, CIS Azure v2.1, NIST 800-53, ISO 27001:2022) | Planned |
+**Stretch goal (not committed):** a small Python audit CLI on top of Microsoft Graph that flags risky consents in any tenant. May land as a follow-up.
 
-Current version: **v0.1**.
+---
+
+## Detections
+
+Five Microsoft Sentinel analytics rules in [`detections/analytics-rules.md`](detections/analytics-rules.md) and four hunting queries in [`detections/hunting-queries.md`](detections/hunting-queries.md). Together they cover the full attack chain from consent event to post-consent Graph abuse. Each rule and hunt is presented with its KQL, data source, MITRE mapping, entity mappings, and tuning notes, ready to paste into the Sentinel Analytics or Hunting blade.
 
 ---
 
@@ -52,19 +52,9 @@ Current version: **v0.1**.
 
 - **Cloud:** Microsoft Entra ID, Microsoft 365, Microsoft Graph
 - **Detection:** Microsoft Sentinel, Microsoft Defender for Cloud Apps, KQL
-- **IaC:** Bicep, PowerShell (`Microsoft.Graph` module)
-- **CLI:** Python 3.11+, MSAL, Microsoft Graph SDK for Python
-- **Compliance frameworks:** MCBS v1, CIS Microsoft Azure Foundations Benchmark v2.1, NIST 800-53 rev 5, ISO 27001:2022
+- **Hardening:** Entra ID portal settings, Conditional Access, `Microsoft.Graph` PowerShell
+- **Compliance frameworks:** MCBS v1, CIS Microsoft Azure Foundations Benchmark v2.1
 
 ---
-
-## Author
-
-**Syed Muhammad Saqlain** (dx73r). Aspiring cloud security engineer, currently studying for AZ-500, based in London.
-
-- GitHub: [@dx73r](https://github.com/dx73r)
-- LinkedIn: [dx73r](https://www.linkedin.com/in/dx73r/)
-- Blog: [dx73r.me](https://dx73r.me)
-- Email: `dx73r@protonmail.com`
 
 If you found this useful, I would rather hear about it than get a star. Feedback and hiring conversations equally welcome.

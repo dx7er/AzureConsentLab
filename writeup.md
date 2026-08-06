@@ -11,9 +11,7 @@ Most people picture an Azure compromise as something exotic. A leaked storage ke
 
 This is the **Illicit Consent Grant Attack**, mapped to MITRE ATT&CK [T1528: Steal Application Access Token](https://attack.mitre.org/techniques/T1528/). It does not need a vulnerability, a CVE, or a credential. It abuses Entra ID exactly the way the OAuth specification was designed to work, which is what makes it both effective for attackers and overlooked by defenders.
 
-This post is the full writeup of my AzureConsentLab portfolio project. It explains what the attack is, why it works, where it has appeared in the wild, how I reproduced it end to end in Altered Security's CARTP lab, and the detection and prevention work that turns the same understanding into something useful for a SOC or a consulting engagement. The companion repo on GitHub holds the audit CLI, the KQL queries, and the hardening playbook.
-
-If you are a hiring manager skimming this, the headline is that I can describe the attack precisely, write Sentinel queries that catch it, and recommend the right Microsoft Cloud Security Benchmark controls to prevent it. If you are a peer thinking about this technique in your own tenant, I hope the detections in section 8 save you time.
+This post is the writeup of my AzureConsentLab project. It covers what the attack is, why it works, where it has appeared in the wild, how I reproduced it end to end in Altered Security's CARTP lab, the Microsoft Sentinel detections I built on top of it, and the prevention controls that shut the technique down at the consent screen. The companion repo on GitHub holds the KQL for the detections alongside this writeup.
 
 ---
 
@@ -116,6 +114,15 @@ The next sections walk through Learning Objective 9 from Altered Security's *Att
 
 The first move is an entirely normal Entra ID **App registration** in the attacker's own tenant. Nothing about this step is malicious in isolation. It is the same wizard a legitimate developer would use to publish a productivity tool.
 
+<!-- SCREENSHOT: Entra portal > App registrations. Two panels: opening the wizard, and the resulting student93 app. -->
+<p align="center">
+  <img src="screenshots/app_reg_1.png" alt="Opening App registration from the tenant overview" width="48%">
+  &nbsp;
+  <img src="screenshots/app_reg_2.png" alt="student93 app visible in the App registrations list" width="48%">
+  <br>
+  <em>Figure 5.1: Registering the attacker's multi-tenant application inside their own tenant.</em>
+</p>
+
 | Setting | Value |
 |---|---|
 | App Name | `student93` |
@@ -124,6 +131,7 @@ The first move is an entirely normal Entra ID **App registration** in the attack
 | Supported account types | Multiple organisations, multiple Entra ID tenants |
 | Redirect URI | `https://172.16.150.93/login/authorized` |
 | Client Secret | (REDACTED) |
+
 
 Two settings make this dangerous.
 
@@ -140,6 +148,16 @@ Delegated, low friction permissions are chosen deliberately at this stage. The a
 | `User.Read` | Delegated | Default for almost every legitimate app, never raises eyebrows |
 | `User.ReadBasic.All` | Delegated | Reasonable for any directory or contact application |
 
+<!-- SCREENSHOT: API permissions blade for student93 showing the two delegated Graph scopes used in the initial consent request highlighted. -->
+<p align="center">
+  <img src="screenshots/attacker_api_perms.png"
+       alt="student93 API permissions in the Entra portal with User.Read and User.ReadBasic.All highlighted"
+       width="820">
+  <br>
+  <em>Figure 5.2: Configured Microsoft Graph permissions on <code>student93</code>. The initial consent campaign only requests <code>User.Read</code> and <code>User.ReadBasic.All</code> (highlighted) to keep the prompt low-friction; the richer scopes are staged for follow-on consent requests after the victim has already trusted the app.</em>
+</p>
+
+
 These two scopes are user consentable in most default tenant configurations. The principle that matters here is **delegated**. The application will act as the user with the user's effective access. In a real campaign, the attacker adds richer scopes (`Mail.Read`, `Files.ReadWrite.All`, `offline_access`) after the initial consent in a separate request, by which time the victim has already trusted the brand.
 
 ---
@@ -148,7 +166,17 @@ These two scopes are user consentable in most default tenant configurations. The
 
 [365-Stealer](https://github.com/AlteredSecurity/365-Stealer) is a PHP and Python tool from AlteredSecurity that handles the OAuth dance, the token exchange, and the post consent exploitation. It runs on XAMPP and exposes the malicious redirect endpoint that the application is registered against.
 
-XAMPP is started so that Apache serves the redirect URI over HTTPS on the attacker host. The configuration pushed into 365-Stealer mirrors the app registration:
+XAMPP is started first so that Apache serves the redirect URI over HTTPS on the attacker host.
+
+<p align="center">
+  <img src="screenshots/xampp_config.png"
+       alt="XAMPP Control Panel with Apache configured to serve on ports 82 and 8443"
+       width="760">
+  <br>
+  <em>Figure 6.1: XAMPP Apache configured to serve the malicious redirect URI. Ports 82 and 8443 are used to avoid clashing with anything else already bound to 80/443 on the attacker host.</em>
+</p>
+
+With the server up, the configuration pushed into 365-Stealer mirrors the app registration:
 
 ```
 Client ID                   : b2637823-e604-4929-bea4-2d6cea4d6d42
@@ -159,6 +187,15 @@ Macros File Path (.vbs/.ps1): (none, press Enter)
 OneDrive Extensions         : (default, press Enter)
 Delay                       : 1
 ```
+
+<!-- SCREENSHOT: 365-Stealer's `--set-config` run on the attacker host, showing the successful config apply. Client Secret redacted. -->
+<p align="center">
+  <img src="screenshots/m365_stealer_config.png"
+       alt="365-Stealer configuration applied via PowerShell, showing Client ID, Redirect URL, and success confirmation"
+       width="760">
+  <br>
+  <em>Figure 6.2: 365-Stealer configured with the attacker application's client ID, secret, and redirect URI. The tool is now ready to catch the authorisation code that the victim's browser will hand it after consent.</em>
+</p>
 
 The **Redirect URL After Stealing** is the social engineering polish. After the victim consents, their browser is bounced to the real `office.com`. Nothing in the victim's experience feels off. They went to a Microsoft sign in page, signed in, clicked Accept on a consent prompt, and ended up on Office. That is exactly what happens when they consent to a legitimate app, so the lack of friction is the point.
 
@@ -178,9 +215,22 @@ https://login.microsoftonline.com/common/oauth2/v2.0/authorize
   &state=<random>
 ```
 
+The scope parameter above is the low-friction two-scope form used for the initial consent. Once the victim has consented once, the attacker returns to the app registration, adds richer scopes (`Mail.Read`, `Files.ReadWrite.All`, `offline_access`), and generates a second link that uses `scope=https://graph.microsoft.com/.default+openid+offline_access`. The `.default` value pulls every permission currently configured on the app in a single consent, and that is the form of the URL visible in Figure 7.1.
+
 The crucial thing to notice is the host. The user authenticates against the genuine `login.microsoftonline.com`. There is no fake login page involved. The consent dialog they see is the real one, served by Microsoft, signed by Microsoft. The TLS certificate is valid. The URL bar looks exactly as it should. Every signal a security aware user has been told to check passes cleanly.
 
 In the lab the victim (`MarkDWalden@defcorphq.onmicrosoft.com`) opens the link, signs in with their real credentials, sees the consent prompt, and clicks Accept.
+
+<!-- SCREENSHOT: 365-Stealer terminal, full picture of the receiving side. Phishing link the attacker generated, incoming GET carrying the authorization code from the victim, and the automatic post-token enumeration and mailbox drain that follow. -->
+<p align="center">
+  <img src="screenshots/stealer_callback.png"
+       alt="365-Stealer terminal showing the phishing link, incoming authorization code from the victim, and post-consent mailbox drain"
+       width="900">
+  <br>
+  <em>Figure 7.1: The attacker-side view of the whole consent-to-exfiltration window. The red-boxed <code>Phishing Link =&gt;</code> line is the crafted URL sent to the victim. The <code>GET /login/authorized?code=...</code> line is the victim's browser returning the authorization code the instant they click Accept. Everything in the second red box (tenant enumeration, licence check, Outlook folder creation, and the wall of "Email saved successfully" lines) happens automatically within seconds of the code arriving, using the access and refresh tokens 365-Stealer mints from it. The victim sees none of this; their browser lands on <code>office.com</code>.</em>
+</p>
+
+The consent prompt itself is not screenshotted here because I was the operator in this exercise, not the target; the victim persona is played by Altered Security's lab automation, and its browser is not accessible to the student. What the attacker sees on the receiving end is Figure 7.1.
 
 What the user actually consented to, with the visible scope list, is:
 
@@ -202,13 +252,39 @@ https://172.16.150.93/login/authorized?code=<auth_code>&state=<state>
 
 With the access token in hand, 365-Stealer enumerates the victim's account via Microsoft Graph. Profile data, basic directory information, anything the granted scopes allow. None of this requires the victim's password. None of it triggers another sign in event from the victim's device.
 
+<!-- SCREENSHOT: 365-Stealer web UI on the attacker host (https://172.16.150.93 in the lab), showing the captured victim row with access token, refresh token, and granted scopes. Black out the actual token values before publishing. -->
+<p align="center">
+  <img src="screenshots/stealer_token_dashboard.png"
+       alt="365-Stealer dashboard showing the victim's captured access token, refresh token, and granted scopes"
+       width="880">
+  <br>
+  <em>Figure 8.1: 365-Stealer's dashboard after the consent. The victim row shows the minted access token, the 90-day refresh token, and the scopes those tokens carry. From this point the attacker no longer needs the victim's browser at all; every subsequent Graph call is signed by the refresh token, invisible to the victim's Sign-in logs.</em>
+</p>
+
 At this point the attack is, by any reasonable definition, complete. The attacker has persistent delegated access to the victim's identity. Everything that follows is what they choose to do with it.
 
 ---
 
 ## 9. Phase 5: Weaponising OneDrive Access
 
-In the CARTP exercise the next step is to upload a malicious document into the victim's OneDrive using the captured refresh token. A C2 listener is started first to catch the eventual callback.
+The next step is to plant a malicious document in the victim's OneDrive using the captured refresh token. The document is built first, then uploaded through Graph.
+
+The document itself is generated using the Nishang `Out-Word.ps1` helper. `Out-Word` wraps a caller-supplied PowerShell payload into a macro-enabled Word file that runs the payload on open. The helper is staged on the attacker's own XAMPP server so that it can be pulled into memory on a controlled endpoint without touching disk, and called with a reverse-shell payload that will call back to the attacker's C2 listener when the macro fires.
+
+<!-- SCREENSHOT: Two-panel figure. Top: Out-Word.ps1 hosted on the attacker's XAMPP server. Bottom: PowerShell terminal pulling Out-Word.ps1 into memory via iex and generating student93.doc with an embedded reverse-shell payload. -->
+<p align="center">
+  <img src="screenshots/mal_doc_creation.png"
+       alt="Out-Word.ps1 hosted on the attacker's XAMPP server at 172.16.150.93 port 82"
+       width="820">
+  <br>
+  <img src="screenshots/pwsh_mal_doc.png"
+       alt="PowerShell session using Out-Word to generate student93.doc with an embedded reverse-shell payload"
+       width="820">
+  <br>
+  <em>Figure 9.1: Staging and generating the OneDrive payload. Top: the Nishang <code>Out-Word.ps1</code> helper served from the attacker's XAMPP host at <code>172.16.150.93:82</code>. Bottom: from a PSSession on a controlled office VM, the attacker disables Defender real-time monitoring, pulls <code>Out-Word.ps1</code> into memory via <code>iex</code>, and calls it with a reverse-shell payload aimed at the C2 listener on port 4444, producing <code>student93.doc</code>.</em>
+</p>
+
+With `student93.doc` in place, 365-Stealer uploads it to the victim's OneDrive over Graph using the refresh token. A C2 listener is started first to catch the eventual callback.
 
 ```powershell
 cd C:\xampp\htdocs\365-Stealer
@@ -219,13 +295,22 @@ python 365-Stealer.py `
 
 The macro laden document lands in the victim's own OneDrive. When the victim, or a colleague they share the file with, opens it from what looks like a trusted source, the macro fires and a reverse shell connects back to the listener.
 
+<!-- SCREENSHOT: netcat listener on the attacker's host catching the reverse shell from DEFENG-CONSENT after the macro fires on document open. -->
+<p align="center">
+  <img src="screenshots/shell_callback.png"
+       alt="Netcat listener on port 4444 receiving a reverse shell from DEFENG-CONSENT as Administrator"
+       width="720">
+  <br>
+  <em>Figure 9.2: Reverse shell landing on the attacker's netcat listener. The connection is from <code>172.16.1.11</code> (the DEFENG-CONSENT endpoint where Mark opened <code>student93.doc</code>), and the shell context is <code>defeng-consent\Administrator</code>. From here every subsequent action, cached Azure context, tokens on disk, local privilege escalation, is on-endpoint and no longer requires the OAuth consent path.</em>
+</p>
+
 Why this works so well in practice:
 
 1. Files arriving via OneDrive bypass the email gateway's attachment scanning, because they never travelled through email.
 2. The document is stored in the victim's own tenant, so it inherits the trust that internal storage usually has.
 3. Subsequent lateral movement, through shares, Teams messages, or co authored documents, looks like ordinary collaboration to a SOC.
 
-This phase is the part the lab uses to make a point about post consent impact, but in a real campaign the more common objective is straightforward data theft from the mailbox or from OneDrive. The attacker reads what they want, the user notices nothing, and the refresh token keeps issuing access tokens for three months.
+This phase is the part the lab uses to make a point about post consent impact, but in a real campaign the more common objective is outright data theft from the mailbox or from OneDrive. The attacker reads what they want, the user notices nothing, and the refresh token keeps issuing access tokens for three months.
 
 ---
 
@@ -233,7 +318,9 @@ This phase is the part the lab uses to make a point about post consent impact, b
 
 The attack walkthrough is interesting, but it is not the point of this project. The detection work is.
 
-Three Microsoft Sentinel queries cover most of the practical surface for catching this technique. All three live in the `detections/` directory of the [AzureConsentLab repo](https://github.com/dx73r/AzureConsentLab) as Sentinel analytics rules in YAML, and all three map to MITRE ATT&CK T1528.
+Five Microsoft Sentinel analytics rules and four hunting queries cover the practical surface for catching this technique end to end, from the initial consent event through post-consent Graph abuse. The full catalogue with data sources, tuning guidance, and rule-to-MITRE mapping lives in [`detections/analytics-rules.md`](detections/analytics-rules.md), and the ad hoc hunts in [`detections/hunting-queries.md`](detections/hunting-queries.md). Every rule maps to MITRE ATT&CK T1528; the mass-mailbox rule also maps to T1114.002, and the admin consent rule to T1098.003.
+
+The three subsections below walk through the primary signals in prose. The shipped rules expand on each with entity mappings, verified-publisher allowlists, first-party exclusions, and per-rule tuning notes.
 
 ### 10.1 New consent grant to high risk delegated scopes
 
@@ -313,9 +400,7 @@ If the tenant has the licence, turning App governance on and configuring the pol
 
 ## 11. Prevention and Hardening
 
-Detection without hardening is a treadmill. The second half of this project is the controls I would actually recommend during an advisory engagement. Each maps to a **Microsoft Cloud Security Benchmark** (MCBS) control so that the recommendations land in language a GRC team already speaks.
-
-The hardening playbook in the repo shows the same CARTP attack run against a hardened version of the lab tenant and demonstrates that it fails at the consent screen. The before and after framing is the part of the project I am most pleased with, because the same crafted consent URL that compromised the unhardened tenant returns a *Need admin approval* screen against the hardened one. The attacker can submit a request, but a human is now in the loop and the audit trail starts before any token is issued.
+Detection without hardening is a treadmill. This section is the controls I would recommend during an advisory engagement, each mapped to a **Microsoft Cloud Security Benchmark** (MCBS) control so that the recommendations land in language a GRC team already speaks. Applied together, they shift the attack from "one careless click and the tokens are minted" to "one careless click and a reviewer sees a request before anything is granted".
 
 ### 11.1 Disable end user consent for unverified applications
 
@@ -363,42 +448,7 @@ This is not a technical control, but training material is part of the project re
 
 ---
 
-## 12. The AzureConsentLab Audit CLI
-
-The headline deliverable of the project is the audit CLI. It runs against any Entra tenant the operator has read access to, enumerates every service principal, and flags consents that look risky. It is the tool I wish I had been handed on day one of a cloud security consulting engagement, because the questions it answers (which apps in this tenant have access to what, and which of them look wrong) are the questions every new engagement starts with.
-
-### What it checks
-
-| Check | What good looks like |
-|---|---|
-| Service principals consented to high risk delegated or application scopes | Short list, every entry expected |
-| Apps with reply URLs that do not match a configurable allow list | None outside the corporate domain |
-| Apps with no recorded sign in activity for the past 90 days | Decommissioned or known dormant |
-| Apps owned by users who have since left the tenant | None |
-| Multi tenant apps without verified publisher | None, or a tightly scoped allow list |
-
-### Sample output
-
-```
-$ azureconsentlab audit --tenant <tenant-id> --format table
-
-Service Principal           Risk  Scopes                          Last Sign-in
---------------------------- ----- ------------------------------- -------------
-ContosoTimeTracker          HIGH  Mail.Read, offline_access       12 days ago
-LegacyHRConnector           HIGH  Directory.Read.All              never
-MarketingDashboardApp       MED   Files.Read.All                  3 days ago
-Acme Survey (unverified)    HIGH  Mail.ReadWrite, offline_access  2 hours ago
-
-4 findings (3 HIGH, 1 MED). Full report: ./report-2026-06-28.json
-```
-
-JSON output is the default so the tool composes cleanly into a CI pipeline, a scheduled Azure Function, or a weekly report to the security team. The code lives at [github.com/dx73r/AzureConsentLab](https://github.com/dx73r/AzureConsentLab) and is MIT licensed.
-
-The CLI is being built Socratically, in public, while I work through the AZ-500. I would rather ship something I understand line by line than copy in a finished tool I cannot defend in an interview.
-
----
-
-## 13. What I Took Away From Building This
+## 12. What I Took Away From Building This
 
 Five things stand out from working this end to end, and I want to be honest about them.
 
@@ -412,7 +462,7 @@ The other thing I learned, which surprised me a little, is that writing the READ
 
 ---
 
-## 14. References
+## 13. References
 
 - MITRE ATT&CK, [T1528: Steal Application Access Token](https://attack.mitre.org/techniques/T1528/).
 - Microsoft Threat Intelligence, [Midnight Blizzard: Guidance for responders on nation state attack](https://www.microsoft.com/en-us/security/blog/2024/01/25/midnight-blizzard-guidance-for-responders-on-nation-state-attack/) (January 2024).
@@ -429,6 +479,6 @@ The other thing I learned, which surprised me a little, is that writing the READ
 
 ---
 
-*Project repo: [github.com/dx73r/AzureConsentLab](https://github.com/dx73r/AzureConsentLab). I write up Azure and Entra ID security work at [dx73r.me](https://dx73r.me). Currently studying for AZ-500 and looking for Junior or Associate Azure Cloud Security Analyst roles in London.*
+*Project repo: [github.com/dx73r/AzureConsentLab](https://github.com/dx73r/AzureConsentLab). I write up Azure and Entra ID security work at [dx73r.me](https://dx73r.me).*
 
 ##### A supporter is worth a thousand followers. [Buy Me a Coffee](https://www.buymeacoffee.com/dx73r). If you like this writeup, follow me on [GitHub](https://github.com/dx73r) and [LinkedIn](https://www.linkedin.com/in/dx73r/).

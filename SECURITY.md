@@ -22,4 +22,4 @@ If you find a vulnerability in any code shipped in this repository, please repor
 
 ## Handling of sensitive material
 
-The `docs/_private/` directory is `.gitignore`d and used for personal notes and copyrighted reference material. Do not open pull requests that add files under that path.
+The `_private/` directory is `.gitignore`d and used for personal notes and copyrighted reference material. Do not open pull requests that add files under that path.
