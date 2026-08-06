@@ -5,6 +5,11 @@ author: Syed Muhammad Saqlain (dx73r)
 tags: [cloud-security, azure, entra-id, m365, oauth, phishing, mitre-attack, microsoft-sentinel, lab-writeup, portfolio]
 ---
 
+<p align="center">
+  <img src="screenshots/illicit_attack.jpg" alt="Illicit consent grant hero" width="820">
+</p>
+
+
 ## Introduction
 
 Most people picture an Azure compromise as something exotic. A leaked storage key, an open container, a misconfigured firewall rule. The reality is far less interesting. The easiest way into a modern Microsoft 365 tenant is to let the user hand you a valid OAuth token, by tricking them into consenting to a malicious application.
